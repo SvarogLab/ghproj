@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-FROM alpine:3.24 AS fetch
+FROM alpine:3.25 AS fetch
 # renovate: datasource=github-releases depName=suzuki-shunsuke/ghproj
 ARG GHPROJ_VERSION=v1.0.1
 ARG TARGETARCH
