@@ -1,11 +1,15 @@
 name: CI
 
-# A merged `chore: release vX.Y.Z` commit is tagged, its image published and its GitHub Release
-# created in one run: a tag pushed with GITHUB_TOKEN starts no workflow of its own.
+# Only a merged release PR publishes its image, then is tagged and gets its GitHub Release, in one
+# run: a tag pushed with GITHUB_TOKEN starts no workflow of its own.
 on:
   push:
     branches: [main]
   pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -21,18 +25,13 @@ jobs:
         with:
           dockerfile: Dockerfile
 
-  tag:
-    needs: lint
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    uses: SvarogLab/.github/.github/workflows/tag-release.yml@v3.2
-    permissions:
-      contents: write
+  release-commit:
+    if: github.event_name == 'push'
+    uses: SvarogLab/.github/.github/workflows/release-commit.yml@v4.1.0
 
-  # A pull request builds the image without pushing it, so every change to the Dockerfile is built
-  # before it merges. Each platform builds on a runner of its own architecture.
   image:
-    needs: [lint, tag]
-    if: ${{ !cancelled() && needs.lint.result == 'success' && (github.event_name == 'pull_request' || needs.tag.outputs.tag != '') }}
+    needs: [lint, release-commit]
+    if: ${{ !cancelled() && needs.lint.result == 'success' && (github.event_name == 'pull_request' || needs.release-commit.outputs.version != '') }}
     uses: docker/github-builder/.github/workflows/build.yml@v1
     permissions:
       contents: read
@@ -41,24 +40,33 @@ jobs:
     with:
       output: image
       platforms: linux/amd64,linux/arm64
-      push: ${{ needs.tag.outputs.tag != '' }}
+      push: ${{ needs.release-commit.outputs.version != '' }}
       cache: true
       set-meta-labels: true
       # GHCR paths are lowercase; the organisation's name is not.
       meta-images: ghcr.io/svaroglab/ghproj
       meta-flavor: latest=false
-      meta-tags: type=semver,pattern={{version}},value=${{ needs.tag.outputs.tag }}
+      meta-tags: type=semver,pattern={{version}},value=${{ needs.release-commit.outputs.version }}
     secrets:
       registry-auths: |
         - registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-  release:
-    needs: [tag, image]
-    if: needs.tag.outputs.tag != ''
-    uses: SvarogLab/.github/.github/workflows/release.yml@v3.2
+  tag:
+    needs: [release-commit, image]
+    uses: SvarogLab/.github/.github/workflows/tag-release.yml@v4.1.0
     permissions:
       contents: write
     with:
-      tag: ${{ needs.tag.outputs.tag }}
+      version: ${{ needs.release-commit.outputs.version }}
+
+  release:
+    needs: [release-commit, tag]
+    uses: SvarogLab/.github/.github/workflows/release.yml@v4.1.0
+    permissions:
+      contents: write
+    with:
+      tag: ${{ needs.release-commit.outputs.version }}
+      latest: ${{ needs.release-commit.outputs.latest == 'true' }}
+      prerelease: ${{ needs.release-commit.outputs.prerelease == 'true' }}
